@@ -5,7 +5,7 @@ A free, 24/7 hybrid job-search and application assistant powered by **Telegram**
 ## Architecture
 
 - **Telegram Bot (`bot.py` + `server.py` on Render Free Tier):**
-  - 100% button-driven UI (`🌍 Global Scan`, `🔍 Scan SG Jobs`, `📋 Recent Apps`, `✉️ Follow-Up`).
+  - 100% button-driven UI (`🌍 Global Scan`, `📋 Recent Apps`, `✉️ Follow-Up`, `ℹ️ Help`).
   - Accepts Job IDs, public job URLs (with We Work Remotely RSS fallback), or raw pasted Job Descriptions.
   - **0-token Pre-Gemini Title Filter** warns before spending AI tokens on unrelated roles.
   - **1-tap approval buttons** (`✅ Send Email`, `📝 Save Draft`, `❌ Skip`).
