@@ -1,0 +1,7 @@
+.env
+master_profile.json
+__pycache__/
+*.pyc
+generated_resumes/
+applied_jobs.json
+seen_jobs.json

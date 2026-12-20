@@ -1,0 +1,72 @@
+{
+  "name": "Alex Rivera",
+  "title": "Integration & Application Support Engineer",
+  "base_city": "Bengaluru, India",
+  "location": "Bengaluru, India — Open to Relocation (Visa Sponsorship Required)",
+  "notice_period": "30 days",
+  "email": "alex.rivera@example.com",
+  "phone": "+1 555-0100",
+  "portfolio": "https://alexrivera.example.com",
+  "linkedin": "https://www.linkedin.com/in/alex-rivera-example/",
+  "github": "https://github.com/alex-rivera-example",
+  "summary": "Integration & Application Support Engineer with 6+ years of experience deploying and troubleshooting enterprise APIs, SFTP/VPN connectivity, and cloud migrations within B2B SaaS platforms.\nOwned end-to-end client onboarding, maintained a 98% 1-day SLA across 800+ production cases, and built Python/TypeScript automation tools to eliminate recurring support bottlenecks.",
+  "skill_groups": {
+    "connectivity_integration": [
+      "REST APIs", "SFTP", "IPsec VPN", "SSL/TLS", "Webhooks", "Network Security"
+    ],
+    "app_infra_support": [
+      "Application Support", "Incident Management", "SLA Management", "Troubleshooting",
+      "Customer Onboarding", "AWS", "Linux", "ITIL 4"
+    ],
+    "tools_observability": [
+      "Salesforce", "Jira", "Splunk", "Grafana", "Git"
+    ],
+    "programming_automation": [
+      "Python", "TypeScript", "JavaScript", "React.js", "Node.js", "SQL"
+    ]
+  },
+  "experience": [
+    {
+      "company": "CloudScale SaaS",
+      "location": "Bengaluru, India",
+      "roles": [
+        {
+          "title": "Senior Integration & Support Engineer",
+          "dates": "Jan 2023 – Present",
+          "bullets": [
+            "Own end-to-end enterprise connectivity (VPN, SFTP, REST APIs, SSL/TLS) for B2B clients with a 98% 1-day SLA across 800+ resolved cases.",
+            "Led 150+ interface migrations to AWS and built Python/TypeScript automation utilities to cut onboarding time by 40%."
+          ]
+        },
+        {
+          "title": "Application Support Engineer",
+          "dates": "Jun 2020 – Dec 2022",
+          "bullets": [
+            "Debugged live REST API, webhook, and certificate failures across enterprise client environments.",
+            "Managed Salesforce/Jira escalations and authored customer-facing troubleshooting guides."
+          ]
+        }
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "name": "Client-Side X.509 Certificate Inspector",
+      "tech": "JavaScript, node-forge, SSL/TLS",
+      "description": "Zero-upload browser utility to inspect .p12/.pfx bundles, classify certificate chains, and export PKCS#8 PEM."
+    },
+    {
+      "name": "Job_Spy — AI Job Discovery & Tailoring Bot",
+      "tech": "Python, Flask, Gemini API, GitHub Actions, Telegram",
+      "description": "Button-driven Telegram + GitHub Actions bot for 4-region job discovery, truth-preserving PDF/DOCX tailoring, and HTTPS Gmail delivery."
+    }
+  ],
+  "skills": [
+    "REST APIs", "SFTP", "IPsec VPN", "SSL/TLS", "AWS", "Python",
+    "TypeScript", "React.js", "Node.js", "SQL", "Linux", "Jira", "Salesforce", "ITIL 4"
+  ],
+  "education": "B.Tech in Computer Science (2020)",
+  "certifications": [
+    "ITIL 4 Foundation"
+  ]
+}
