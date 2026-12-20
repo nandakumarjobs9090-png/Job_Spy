@@ -6,7 +6,8 @@
 </a>
 
 <p align="center">
-  <strong>A free, 24/7 hybrid job-discovery and application assistant powered by Telegram, Render, GitHub Actions, Gemini AI, and Google Apps Script.</strong>
+  <strong>A free, 24/7 hybrid job-discovery and application assistant powered by Telegram, Render, GitHub Actions, Gemini AI, and Google Apps Script.</strong><br/>
+  🌐 <a href="https://job-spy-bot.web.app"><strong>Live Website: job-spy-bot.web.app</strong></a>
 </p>
 
 <p align="center">

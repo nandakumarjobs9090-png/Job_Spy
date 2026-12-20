@@ -1,0 +1,10 @@
+{
+  "hosting": {
+    "site": "job-spy-bot",
+    "public": "docs",
+    "ignore": [
+      "firebase.json",
+      "**/.*"
+    ]
+  }
+}
