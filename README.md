@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/GitHub_Actions-7GB_Scanner-2088FF?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions" />
   <img src="https://img.shields.io/badge/Render-Free_Tier-46E3B7?style=for-the-badge&logo=render&logoColor=black" alt="Render" />
   <img src="https://img.shields.io/badge/Gemini_AI-Truth--Preserving-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white" alt="Gemini" />
+  <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge" alt="MIT License" />
 </p>
 
 </div>
@@ -97,6 +98,12 @@ Create a Render Blueprint from [`render.yaml`](render.yaml) and configure these 
 Add `TELEGRAM_BOT_TOKEN` and `ALLOWED_TELEGRAM_CHAT_ID` under **Settings → Secrets and variables → Actions** in your repository.
 
 ---
+
+## Contributing & License
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup and good-first-issue ideas.
+
+Released under the [MIT License](LICENSE).
 
 <div align="center">
   <sub>Built for fast, truth-preserving, human-first job outreach — zero cloud hosting bills.</sub>
