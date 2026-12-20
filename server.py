@@ -10,7 +10,7 @@ from bot import (
     BOT_TOKEN,
     handle_callback_query,
     handle_job_request,
-    run_scan_command,
+    run_global_scan_command,
     send_tg_message,
     send_welcome_menu,
 )
@@ -77,7 +77,7 @@ def cron_scan():
             return jsonify({"error": "unauthorized"}), 403
     if not ALLOWED_CHAT_ID:
         return jsonify({"error": "ALLOWED_TELEGRAM_CHAT_ID not set"}), 400
-    threading.Thread(target=run_scan_command, args=(int(ALLOWED_CHAT_ID),), daemon=True).start()
+    threading.Thread(target=run_global_scan_command, args=(int(ALLOWED_CHAT_ID),), daemon=True).start()
     return jsonify({"ok": True, "started": "scan"}), 200
 
 

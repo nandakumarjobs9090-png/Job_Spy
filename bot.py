@@ -14,7 +14,6 @@ from dotenv import load_dotenv
 from docx_builder import build_resume_docx
 from mailer import save_gmail_draft, send_email
 from pdf_builder import build_resume_pdf
-from scanner import scan_matching_jobs
 from scraper import parse_job_input
 from tailor import load_master_profile, tailor_application
 from tracker import get_applied_entry, load_applied_log, save_applied_entry
@@ -87,9 +86,8 @@ def send_tg_document(
 
 MAIN_MENU_KEYBOARD: Dict[str, Any] = {
     "keyboard": [
-        [{"text": "🌍 Global Scan"}, {"text": "🔍 Scan SG Jobs"}],
-        [{"text": "📋 Recent Apps"}, {"text": "✉️ Follow-Up"}],
-        [{"text": "ℹ️ Help"}],
+        [{"text": "🌍 Global Scan"}, {"text": "📋 Recent Apps"}],
+        [{"text": "✉️ Follow-Up"}, {"text": "ℹ️ Help"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -380,11 +378,8 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
     if stripped in ("/start", "/menu", "ℹ️ Help") or lower in ("/help", "help", "menu"):
         send_welcome_menu(chat_id)
         return
-    if stripped == "🌍 Global Scan" or lower.startswith(("/globalscan", "globalscan")):
+    if stripped == "🌍 Global Scan" or lower.startswith(("/globalscan", "globalscan", "/scan")):
         run_global_scan_command(chat_id)
-        return
-    if stripped == "🔍 Scan SG Jobs" or lower.startswith("/scan"):
-        run_scan_command(chat_id)
         return
     if stripped == "📋 Recent Apps" or lower.startswith("/list"):
         run_list_command(chat_id, prompt_followup=False)
