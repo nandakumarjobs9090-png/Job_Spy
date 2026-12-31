@@ -16,6 +16,7 @@ def _post_via_apps_script(
     subject: str,
     body: str,
     attachments: Sequence[Path],
+    in_reply_to: str = "",
 ) -> None:
     webhook_url = os.getenv("GMAIL_WEBHOOK_URL", "").strip()
     webhook_secret = os.getenv("GMAIL_WEBHOOK_SECRET", "").strip()
@@ -39,6 +40,7 @@ def _post_via_apps_script(
             "to": recipient,
             "subject": subject,
             "body": body,
+            "in_reply_to": in_reply_to,
             "attachments": encoded_attachments,
         },
         timeout=35,
@@ -55,11 +57,15 @@ def _build_message(
     subject: str,
     body: str,
     attachments: Sequence[Path],
+    in_reply_to: str = "",
 ) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = sender
     msg["To"] = recipient
     msg["Subject"] = subject
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
     msg.set_content(body)
 
     for file_path in attachments:
@@ -84,13 +90,14 @@ def send_email(
     subject: str,
     body: str,
     attachments: Sequence[Path],
+    in_reply_to: str = "",
 ) -> None:
     """Send email via HTTPS Apps Script bridge (for Render) or Gmail SMTP SSL locally."""
     if os.getenv("GMAIL_WEBHOOK_URL", "").strip():
-        _post_via_apps_script("send", recipient, subject, body, attachments)
+        _post_via_apps_script("send", recipient, subject, body, attachments, in_reply_to=in_reply_to)
         return
 
-    msg = _build_message(gmail_address, recipient, subject, body, attachments)
+    msg = _build_message(gmail_address, recipient, subject, body, attachments, in_reply_to=in_reply_to)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as smtp:
         smtp.login(gmail_address, app_password)
         smtp.send_message(msg)

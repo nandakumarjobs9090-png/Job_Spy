@@ -11,33 +11,84 @@ import requests
 import urllib3.util.connection as urllib3_cn
 from dotenv import load_dotenv
 
-from docx_builder import build_resume_docx
-from mailer import save_gmail_draft, send_email
-from pdf_builder import build_resume_pdf
-from scraper import parse_job_input
-from tailor import load_master_profile, tailor_application
-from tracker import get_applied_entry, load_applied_log, save_applied_entry
-
 # Render Free containers lack outbound IPv6 routing; force IPv4 to prevent Errno 101
 urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
 
+from docx_builder import build_resume_docx
+from friends import handle_friends_callback, handle_friends_message
+from mailer import save_gmail_draft, send_email
+from pdf_builder import build_resume_pdf
+from scanner import scan_matching_jobs
+from scraper import EMAIL_RE, parse_job_input
+from tailor import load_master_profile, tailor_application
+from tracker import get_applied_entry, load_applied_log, save_applied_entry
+
 BASE_DIR = Path(__file__).parent
 OUTPUT_PDF_DIR = BASE_DIR / "generated_resumes"
+PENDING_ACTIONS_PATH = BASE_DIR / "pending_actions.json"
 
 load_dotenv(BASE_DIR / ".env")
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 ALLOWED_CHAT_ID = os.getenv("ALLOWED_TELEGRAM_CHAT_ID", "").strip()
+FRIENDS_CHAT_ID = os.getenv("FRIENDS_CHAT_ID", "-1005963945672").strip()
+
+
+def is_friends_chat(chat_id: Any) -> bool:
+    if not FRIENDS_CHAT_ID or chat_id is None:
+        return False
+    cid = str(chat_id).strip()
+    fid = FRIENDS_CHAT_ID
+    if cid == fid:
+        return True
+    # Telegram Web /k/ omits the -100 supergroup prefix
+    return cid.lstrip("-").removeprefix("100") == fid.lstrip("-").removeprefix("100") and cid.startswith("-") and fid.startswith("-")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip() or "gemini-2.5-flash-lite"
+ACTIVE_GEMINI_MODEL = GEMINI_MODEL
+USE_SYSTEM_INSTRUCTION = True
 GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "").strip()
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "").strip()
-DEFAULT_SEND_MODE = os.getenv("SEND_MODE", "confirm").strip().lower()
+DEFAULT_SEND_MODE = os.getenv("SEND_MODE", "draft").strip().lower()
 MIN_FIT_SCORE = int(os.getenv("MIN_FIT_SCORE", "6"))
 GITHUB_DISPATCH_TOKEN = os.getenv("GITHUB_DISPATCH_TOKEN", "").strip()
-GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()
+GITHUB_REPO = os.getenv("GITHUB_REPO", "your-username/Job_Spy").strip()
 
-PENDING_ACTIONS: Dict[str, Dict[str, Any]] = {}
+# Persistent cache for 1-tap approval buttons, error recovery, & follow-ups
+def _load_pending_actions() -> Dict[str, Dict[str, Any]]:
+    if not PENDING_ACTIONS_PATH.exists():
+        return {}
+    try:
+        data = json.loads(PENDING_ACTIONS_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_pending_actions() -> None:
+    try:
+        trimmed = dict(list(PENDING_ACTIONS.items())[-50:])
+        PENDING_ACTIONS_PATH.write_text(json.dumps(trimmed, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        print(f"[WARN] Could not persist pending_actions.json: {exc}", flush=True)
+
+
+def _set_pending(token: str, payload: Dict[str, Any]) -> None:
+    PENDING_ACTIONS[token] = payload
+    _save_pending_actions()
+
+
+def _pop_pending(token: str) -> Optional[Dict[str, Any]]:
+    if token not in PENDING_ACTIONS:
+        PENDING_ACTIONS.update(_load_pending_actions())
+    val = PENDING_ACTIONS.pop(token, None)
+    if val is not None:
+        _save_pending_actions()
+    return val
+
+
+PENDING_ACTIONS: Dict[str, Dict[str, Any]] = _load_pending_actions()
+AWAITING_JD_CONTEXT: Dict[int, Dict[str, Any]] = {}
 
 
 def tg_api(method: str, data: Optional[Dict[str, Any]] = None, files: Any = None) -> Dict[str, Any]:
@@ -86,12 +137,14 @@ def send_tg_document(
 
 MAIN_MENU_KEYBOARD: Dict[str, Any] = {
     "keyboard": [
-        [{"text": "🌍 Global Scan"}, {"text": "📋 Recent Apps"}],
-        [{"text": "✉️ Follow-Up"}, {"text": "ℹ️ Help"}],
+        [{"text": "🌍 Global Scan"}, {"text": "📧 Scan Email Jobs"}],
+        [{"text": "📋 Recent Apps"}, {"text": "✉️ Follow-Up"}],
+        [{"text": "ℹ️ Help"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
 }
+
 
 WORD_ONLY_RE = re.compile(
     r"\b(?:ms\s+word|microsoft\s+word|word\s+format|in\s+word|word\s+document|word\s+cv|word\s+resume|\.docx?)\b",
@@ -114,6 +167,7 @@ NON_TECH_BLOCKLIST = (
 
 
 def _looks_relevant_role(title: str, description: str) -> bool:
+    """Quick 0-token pre-filter before calling Gemini."""
     haystack = f"{title} {description[:500]}".lower()
     title_lower = title.lower()
     if any(bad in title_lower for bad in NON_TECH_BLOCKLIST):
@@ -122,6 +176,7 @@ def _looks_relevant_role(title: str, description: str) -> bool:
 
 
 def _wants_word_only(jd_text: str) -> bool:
+    """Return True if the JD explicitly requests MS Word / Word format."""
     return bool(WORD_ONLY_RE.search(jd_text or ""))
 
 
@@ -145,12 +200,12 @@ def send_welcome_menu(chat_id: int) -> None:
     )
 
 
-def run_global_scan_command(chat_id: int) -> None:
-    if not GITHUB_DISPATCH_TOKEN or not GITHUB_REPO:
+def run_global_scan_command(chat_id: int, email_only: bool = False) -> None:
+    if not GITHUB_DISPATCH_TOKEN:
         send_tg_message(
             chat_id,
-            "Missing GITHUB_DISPATCH_TOKEN or GITHUB_REPO in environment.\n"
-            "Set both in Render Environment to trigger GitHub Actions from Telegram.",
+            "Missing GITHUB_DISPATCH_TOKEN in Render Environment.\n"
+            "Create a GitHub fine-grained PAT (Actions: Read & Write on Job_Spy) and add it to Render.",
             reply_markup=MAIN_MENU_KEYBOARD,
         )
         return
@@ -162,13 +217,17 @@ def run_global_scan_command(chat_id: int) -> None:
                 "Authorization": f"Bearer {GITHUB_DISPATCH_TOKEN}",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
-            json={"ref": "main"},
+            json={
+                "ref": "main",
+                "inputs": {"email_only": "true" if email_only else "false"},
+            },
             timeout=15,
         )
         if resp.status_code == 204:
+            label = "📧 Email-Only Scan" if email_only else "🌍 Global Scan"
             send_tg_message(
                 chat_id,
-                "🌍 Global Scan started on GitHub Actions (Dubai, Singapore, Europe Visa, Remote).\n"
+                f"{label} started on GitHub Actions (Dubai, Singapore, Europe Visa, Remote).\n"
                 "Results will arrive here in ~45 seconds!",
                 reply_markup=MAIN_MENU_KEYBOARD,
             )
@@ -179,24 +238,42 @@ def run_global_scan_command(chat_id: int) -> None:
 
 
 def run_scan_command(chat_id: int) -> None:
-    send_tg_message(chat_id, "Scanning jobsinsingapore.in for matching roles (0 AI tokens)...")
+    send_tg_message(chat_id, "Scanning jobsinsingapore.in for email-available roles (0 AI tokens)...")
     applied = load_applied_log()
-    matches = scan_matching_jobs(set(applied.keys()), limit=8)
+    matches = scan_matching_jobs(set(applied.keys()), limit=8, check_emails=True)
     if not matches:
         send_tg_message(chat_id, "No new matching roles found right now.", reply_markup=MAIN_MENU_KEYBOARD)
         return
 
-    lines = ["Top matching Singapore listings (tap a button below):"]
-    inline_rows: List[List[Dict[str, str]]] = []
-    for m in matches:
-        jid = m["job_id"]
-        short_title = m["title"][:34]
-        lines.append(f"• {jid} — {m['title']}")
-        inline_rows.append([
-            {"text": f"⚡ Review {jid} ({short_title})", "callback_data": f"cmd:review:{jid}"},
-            {"text": f"👀 Preview {jid}", "callback_data": f"cmd:preview:{jid}"},
-        ])
-    send_tg_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": inline_rows})
+    email_matches = [m for m in matches if m.get("emails")]
+    portal_matches = [m for m in matches if not m.get("emails")]
+
+    if email_matches:
+        for m in email_matches:
+            jid = m["job_id"]
+            em = m["emails"][0]
+            msg_text = (
+                f"📧 Email-Available Job (jobsinsingapore.in)\n"
+                f"{m['title']}\n"
+                f"Email: {em}\n"
+                f"Job ID: {jid}"
+            )
+            inline_rows = [[
+                {"text": "⚡ Tailor & Review", "callback_data": f"cmd:review:{jid}"},
+                {"text": "👀 Preview Resume", "callback_data": f"cmd:preview:{jid}"},
+            ]]
+            send_tg_message(chat_id, msg_text, reply_markup={"inline_keyboard": inline_rows})
+
+    if portal_matches:
+        lines = ["🌐 Portal-Only Jobs (No Email Listed):"]
+        inline_rows = []
+        for m in portal_matches:
+            jid = m["job_id"]
+            lines.append(f"• {jid} — {m['title']}")
+            inline_rows.append([
+                {"text": f"👀 Preview Resume {jid}", "callback_data": f"cmd:preview:{jid}"},
+            ])
+        send_tg_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": inline_rows})
 
 
 def run_list_command(chat_id: int, prompt_followup: bool = False) -> None:
@@ -228,7 +305,7 @@ def run_list_command(chat_id: int, prompt_followup: bool = False) -> None:
 def run_followup_command(chat_id: int, raw_text: str) -> None:
     parts = raw_text.strip().split(maxsplit=1)
     if len(parts) < 2:
-        send_tg_message(chat_id, "Usage: /followup <job_id>")
+        send_tg_message(chat_id, "Usage: /followup <job_id> (e.g. /followup 27355)")
         return
     job_id = parts[1].strip()
     entry = get_applied_entry(job_id)
@@ -240,27 +317,21 @@ def run_followup_command(chat_id: int, raw_text: str) -> None:
         send_tg_message(chat_id, f"Job {job_id} has no recruiter email saved.")
         return
 
-    profile = load_master_profile()
-    name = profile.get("name", "Candidate")
-    phone = profile.get("phone", "")
-    portfolio = profile.get("portfolio", "")
-    notice = profile.get("notice_period", "30 days")
-
     role_title = entry.get("role_title", "the role")
     company = entry.get("company", "your team")
-    subject = f"Follow-up: Application for {role_title} - {name}"
+    subject = f"Follow-up: Application for {role_title} — Candidate Name"
     body = (
-        f"Hi {company} Team,\n\n"
-        f"Following up on my recent application for the {role_title} position. "
-        f"I would welcome the chance to discuss how my background fits your team.\n\n"
-        + (f"Portfolio: {portfolio} | " if portfolio else "")
-        + f"Notice Period: {notice}\n\n"
-        f"Best regards,\n{name}"
-        + (f"\n{phone}" if phone else "")
+        f"Hi Hiring Team,\n\n"
+        f"I hope you're doing well. I'm following up on my recent application for the {role_title} "
+        f"position at {company}. With 8+ years across enterprise connectivity (VPN, SFTP, REST APIs, SSL/TLS), "
+        f"266 AWS interface migrations, and a 98% 1-day SLA, I'd welcome the chance to discuss how I can contribute.\n\n"
+        f"Based in Chennai, India — ready to relocate to Singapore (Employment Pass / EP sponsorship required).\n"
+        f"Notice Period: 30 days | Portfolio: https://your-portfolio.example.com\n\n"
+        f"Best regards,\nCandidate Name\n+00 0000000000"
     )
 
     token = uuid.uuid4().hex[:10]
-    PENDING_ACTIONS[token] = {
+    _set_pending(token, {
         "kind": "followup",
         "job_id": job_id,
         "url": entry.get("url", ""),
@@ -271,7 +342,7 @@ def run_followup_command(chat_id: int, raw_text: str) -> None:
         "subject": subject,
         "body": body,
         "attachments": [],
-    }
+    })
     send_tg_message(
         chat_id,
         f"Follow-up for {role_title} @ {company}\nTo: {recruiter_email}\nSubject: {subject}\n\n{body}",
@@ -279,14 +350,62 @@ def run_followup_command(chat_id: int, raw_text: str) -> None:
     )
 
 
+def _send_error_with_recovery(chat_id: int, raw_text: str, exc: Exception) -> None:
+    err_str = str(exc)
+    err_lower = err_str.lower()
+    token = uuid.uuid4().hex[:10]
+    emails = EMAIL_RE.findall(raw_text or "")
+    _set_pending(token, {
+        "kind": "error_retry",
+        "raw_text": raw_text,
+        "emails": emails,
+        "company": "this job",
+        "role_title": "request",
+    })
+
+    if "gemini" in err_lower or "api error" in err_lower or "400" in err_lower or "429" in err_lower or "404" in err_lower:
+        rows = [
+            [
+                {"text": "🔄 Use flash-lite & Retry", "callback_data": f"err:model:gemini-2.5-flash-lite:{token}"},
+                {"text": "🔄 Use 2.5-flash & Retry", "callback_data": f"err:model:gemini-2.5-flash:{token}"},
+            ],
+            [
+                {"text": "⚙️ Retry No System Prompt", "callback_data": f"err:nosys:{token}"},
+                {"text": "❌ Skip", "callback_data": f"act:skip:{token}"},
+            ],
+        ]
+    elif "401" in err_lower or "403" in err_lower or "blocked automated page read" in err_lower:
+        rows = [
+            [
+                {"text": "📋 Paste JD (Keep Email)", "callback_data": f"err:paste:{token}"},
+                {"text": "❌ Skip", "callback_data": f"act:skip:{token}"},
+            ]
+        ]
+    else:
+        rows = [
+            [
+                {"text": "🔁 Retry", "callback_data": f"err:retry:{token}"},
+                {"text": "❌ Skip", "callback_data": f"act:skip:{token}"},
+            ]
+        ]
+
+    send_tg_message(
+        chat_id,
+        f"❌ Failed (model: {ACTIVE_GEMINI_MODEL}):\n{err_str[:700]}",
+        reply_markup={"inline_keyboard": rows},
+    )
+
+
 def handle_callback_query(cb: Dict[str, Any]) -> None:
+    global ACTIVE_GEMINI_MODEL, USE_SYSTEM_INSTRUCTION
     cb_id = cb.get("id")
     chat_id = cb.get("message", {}).get("chat", {}).get("id")
     data = cb.get("data", "")
 
     if not chat_id or (":" not in data):
         return
-    if ALLOWED_CHAT_ID and str(chat_id) != ALLOWED_CHAT_ID:
+    in_friends = is_friends_chat(chat_id)
+    if not in_friends and ALLOWED_CHAT_ID and str(chat_id) != ALLOWED_CHAT_ID:
         return
 
     if cb_id:
@@ -295,16 +414,87 @@ def handle_callback_query(cb: Dict[str, Any]) -> None:
         except Exception:
             pass
 
+    if in_friends or data.startswith("fr:"):
+        handle_friends_callback(
+            chat_id,
+            cb,
+            send_tg_message,
+            send_tg_document,
+            gemini_api_key=GEMINI_API_KEY,
+            github_token=GITHUB_DISPATCH_TOKEN,
+            github_repo=GITHUB_REPO,
+        )
+        return
+
+    if data.startswith("card:"):
+        _, mode_name = data.split(":", 1)
+        msg_text = (cb.get("message") or {}).get("text", "").strip()
+        if not msg_text:
+            send_tg_message(chat_id, "Could not read job card text. Please forward the job message here.")
+            return
+        prefix = mode_name if mode_name in ("review", "preview", "draft", "send") else "review"
+        handle_job_request(chat_id, f"/{prefix} {msg_text}")
+        return
+
+    if data.startswith("err:"):
+        parts = data.split(":")
+        err_kind = parts[1]
+        if err_kind == "model" and len(parts) == 4:
+            new_model, token = parts[2], parts[3]
+            pending = _pop_pending(token)
+            if not pending:
+                send_tg_message(chat_id, "This retry expired. Send the job again.")
+                return
+            ACTIVE_GEMINI_MODEL = new_model
+            send_tg_message(chat_id, f"Switched model to `{ACTIVE_GEMINI_MODEL}`. Retrying...")
+            handle_job_request(chat_id, pending["raw_text"])
+            return
+        if err_kind == "nosys" and len(parts) == 3:
+            token = parts[2]
+            pending = _pop_pending(token)
+            if not pending:
+                send_tg_message(chat_id, "This retry expired. Send the job again.")
+                return
+            USE_SYSTEM_INSTRUCTION = False
+            send_tg_message(chat_id, "Disabled systemInstruction (moved to user prompt). Retrying...")
+            handle_job_request(chat_id, pending["raw_text"])
+            return
+        if err_kind == "paste" and len(parts) == 3:
+            token = parts[2]
+            pending = _pop_pending(token)
+            if not pending:
+                send_tg_message(chat_id, "This action expired. Paste the JD + email directly.")
+                return
+            saved_emails = pending.get("emails") or []
+            AWAITING_JD_CONTEXT[chat_id] = {"emails": saved_emails, "raw_text": pending.get("raw_text", "")}
+            em_note = f" (saved email: {', '.join(saved_emails)})" if saved_emails else " (include recruiter email too)"
+            send_tg_message(chat_id, f"📋 Paste the Job Description text now{em_note}:")
+            return
+        if err_kind == "retry" and len(parts) == 3:
+            token = parts[2]
+            pending = _pop_pending(token)
+            if not pending:
+                send_tg_message(chat_id, "This retry expired. Send the job again.")
+                return
+            handle_job_request(chat_id, pending["raw_text"])
+            return
+
     if data.startswith("cmd:"):
         _, cmd_name, arg = data.split(":", 2)
         if cmd_name == "review":
             handle_job_request(chat_id, f"/review {arg}")
         elif cmd_name == "preview":
             handle_job_request(chat_id, f"/preview {arg}")
+        elif cmd_name == "preview_raw":
+            pending = _pop_pending(arg)
+            if not pending:
+                send_tg_message(chat_id, "This action expired. Send the Job ID or JD again.")
+                return
+            handle_job_request(chat_id, f"/preview {pending['raw_text']}")
         elif cmd_name == "followup":
             run_followup_command(chat_id, f"/followup {arg}")
         elif cmd_name == "force":
-            pending = PENDING_ACTIONS.pop(arg, None)
+            pending = _pop_pending(arg)
             if not pending:
                 send_tg_message(chat_id, "This action expired. Send the Job ID again.")
                 return
@@ -315,7 +505,7 @@ def handle_callback_query(cb: Dict[str, Any]) -> None:
         return
 
     _, action, token = data.split(":", 2)
-    pending = PENDING_ACTIONS.pop(token, None)
+    pending = _pop_pending(token)
 
     if not pending:
         send_tg_message(chat_id, "This action expired (server restarted). Send the Job ID again.")
@@ -326,6 +516,17 @@ def handle_callback_query(cb: Dict[str, Any]) -> None:
         return
 
     attachments: List[Path] = [Path(p) for p in pending.get("attachments", []) if Path(p).exists()]
+    if not attachments and pending.get("tailored"):
+        try:
+            profile = load_master_profile()
+            regen_path = (
+                build_resume_docx(profile, pending["tailored"], OUTPUT_PDF_DIR, pending["job_id"])
+                if pending.get("wants_word")
+                else build_resume_pdf(profile, pending["tailored"], OUTPUT_PDF_DIR, pending["job_id"])
+            )
+            attachments = [regen_path]
+        except Exception as regen_exc:
+            print(f"[WARN] Resume regeneration failed: {regen_exc}", flush=True)
     try:
         if action == "send":
             send_email(
@@ -348,10 +549,22 @@ def handle_callback_query(cb: Dict[str, Any]) -> None:
             )
             status = "followup_drafted" if pending.get("kind") == "followup" else "drafted"
     except Exception as exc:
-        send_tg_message(chat_id, f"Gmail error: {exc}")
+        _set_pending(token, pending)
+        send_tg_message(
+            chat_id,
+            f"Gmail error: {exc}",
+            reply_markup={
+                "inline_keyboard": [[
+                    {"text": "🔁 Retry Send", "callback_data": f"act:send:{token}"},
+                    {"text": "📝 Save Draft", "callback_data": f"act:draft:{token}"},
+                    {"text": "❌ Skip", "callback_data": f"act:skip:{token}"},
+                ]]
+            },
+        )
         return
 
     if pending.get("kind") != "followup":
+        now_iso = datetime.now(timezone.utc).isoformat()
         save_applied_entry(
             pending["job_id"],
             {
@@ -362,7 +575,25 @@ def handle_callback_query(cb: Dict[str, Any]) -> None:
                 "recruiter_email": pending["recruiter_email"],
                 "fit_score": pending["fit_score"],
                 "status": status,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "target_region": pending.get("target_region", ""),
+                "attachment_type": pending.get("attachment_type", ""),
+                "matched_keywords": pending.get("matched_keywords", []),
+                "gaps": pending.get("gaps", "None"),
+                "email_subject": pending.get("subject", ""),
+                "email_body": pending.get("body", ""),
+                "jd_text": pending.get("jd_text", ""),
+                "scrape_source": "Telegram Bot",
+                "apply_method": "email",
+                "applied_at": now_iso if status == "sent" else "",
+                "timestamp": now_iso,
+                "email_history": [{
+                    "direction": "sent",
+                    "timestamp": now_iso,
+                    "subject": pending.get("subject", ""),
+                    "from_addr": GMAIL_ADDRESS,
+                    "to_addr": pending["recruiter_email"],
+                    "body": pending.get("body", ""),
+                }],
             },
         )
     send_tg_message(
@@ -379,7 +610,10 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
         send_welcome_menu(chat_id)
         return
     if stripped == "🌍 Global Scan" or lower.startswith(("/globalscan", "globalscan", "/scan")):
-        run_global_scan_command(chat_id)
+        run_global_scan_command(chat_id, email_only=False)
+        return
+    if stripped == "📧 Scan Email Jobs" or lower.startswith(("/emailscan", "emailscan")):
+        run_global_scan_command(chat_id, email_only=True)
         return
     if stripped == "📋 Recent Apps" or lower.startswith("/list"):
         run_list_command(chat_id, prompt_followup=False)
@@ -390,6 +624,14 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
     if lower.startswith("/followup"):
         run_followup_command(chat_id, raw_text)
         return
+
+    if chat_id in AWAITING_JD_CONTEXT and not lower.startswith("/"):
+        ctx = AWAITING_JD_CONTEXT.pop(chat_id)
+        saved_emails = ctx.get("emails") or []
+        if saved_emails and not EMAIL_RE.search(raw_text):
+            raw_text = f"{' '.join(saved_emails)}\n\n{raw_text}"
+        stripped = raw_text.strip()
+        lower = stripped.lower()
 
     mode = DEFAULT_SEND_MODE
     force = False
@@ -421,17 +663,40 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
                 )
                 return
 
+        if not force and mode != "preview" and not job.emails:
+            token = uuid.uuid4().hex[:10]
+            _set_pending(token, {
+                "kind": "no_email",
+                "raw_text": raw_text,
+                "company": "this listing",
+                "role_title": job.title,
+            })
+            send_tg_message(
+                chat_id,
+                f"🌐 No Recruiter Email Found (0 AI tokens used):\n\"{job.title}\"\n\nThis looks like a portal-only job. Choose an option:",
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "📋 Add Email & Paste JD", "callback_data": f"err:paste:{token}"},
+                            {"text": "👀 Preview Resume", "callback_data": f"cmd:preview_raw:{token}"},
+                        ],
+                        [{"text": "❌ Skip", "callback_data": f"act:skip:{token}"}],
+                    ]
+                },
+            )
+            return
+
         if not force and not _looks_relevant_role(job.title, job.description):
             token = uuid.uuid4().hex[:10]
-            PENDING_ACTIONS[token] = {
+            _set_pending(token, {
                 "kind": "force_tailor",
                 "raw_text": raw_text,
                 "company": "this listing",
                 "role_title": job.title,
-            }
+            })
             send_tg_message(
                 chat_id,
-                f"⚠️ Low-Fit Warning (0 AI tokens used):\n\"{job.title}\" doesn't look like a matching tech/support/integration role.\n\nTap below if you still want to tailor & apply:",
+                f"⚠️ Low-Fit Warning (0 AI tokens used):\n\"{job.title}\" doesn't look like an IT / Integration / Support / Engineering role.\n\nTap below if you still want to tailor & apply:",
                 reply_markup={
                     "inline_keyboard": [[
                         {"text": "⚡ Tailor Anyway", "callback_data": f"cmd:force:{token}"},
@@ -441,7 +706,12 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
             )
             return
 
-        tailored = tailor_application(job, GEMINI_API_KEY, GEMINI_MODEL)
+        tailored = tailor_application(
+            job,
+            GEMINI_API_KEY,
+            ACTIVE_GEMINI_MODEL,
+            use_system_instruction=USE_SYSTEM_INSTRUCTION,
+        )
         profile = load_master_profile()
         wants_word = _wants_word_only(job.description)
         resume_path = (
@@ -450,7 +720,7 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
             else build_resume_pdf(profile, tailored, OUTPUT_PDF_DIR, job_id)
         )
     except Exception as exc:
-        send_tg_message(chat_id, f"Failed: {exc}")
+        _send_error_with_recovery(chat_id, raw_text, exc)
         return
 
     attachments = [resume_path]
@@ -460,7 +730,7 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
     fit_score = int(tailored.get("fit_score", 0))
     fit_reason = tailored.get("fit_reason", "")
     recruiter_email = tailored.get("recruiter_email")
-    subject = tailored.get("email_subject", f"Application for {role_title} - {profile.get('name', 'Candidate')}")
+    subject = tailored.get("email_subject", f"Application for {role_title} - Candidate Name")
     body = tailored.get("email_body", "")
 
     matched_kw = ", ".join(tailored.get("matched_keywords", [])[:6])
@@ -487,7 +757,7 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
 
     if mode == "confirm":
         token = uuid.uuid4().hex[:10]
-        PENDING_ACTIONS[token] = {
+        _set_pending(token, {
             "kind": "apply",
             "job_id": job_id,
             "url": job.url,
@@ -497,8 +767,15 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
             "fit_score": fit_score,
             "subject": subject,
             "body": body,
+            "jd_text": job.description[:8000],
+            "matched_keywords": tailored.get("matched_keywords", []),
+            "gaps": tailored.get("gaps", "None"),
+            "target_region": tailored.get("target_region", ""),
+            "attachment_type": attach_note,
             "attachments": [str(p) for p in attachments],
-        }
+            "tailored": tailored,
+            "wants_word": wants_word,
+        })
         try:
             send_tg_document(chat_id, resume_path, caption=summary_msg)
             send_tg_message(
@@ -530,6 +807,7 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
         send_tg_document(chat_id, resume_path, caption=f"{summary_msg}\n\nGmail error: {exc}")
         return
 
+    now_iso = datetime.now(timezone.utc).isoformat()
     save_applied_entry(
         job_id,
         {
@@ -540,7 +818,27 @@ def handle_job_request(chat_id: int, raw_text: str) -> None:
             "recruiter_email": recruiter_email,
             "fit_score": fit_score,
             "status": status,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "target_region": tailored.get("target_region", ""),
+            "attachment_type": attach_note,
+            "matched_keywords": tailored.get("matched_keywords", []),
+            "gaps": tailored.get("gaps", "None"),
+            "email_subject": subject,
+            "email_body": body,
+            "jd_text": job.description[:8000],
+            "scrape_source": "Telegram Bot",
+            "apply_method": "email",
+            "applied_at": now_iso if status == "sent" else "",
+            "timestamp": now_iso,
+            "tailored_headline": tailored.get("tailored_headline", ""),
+            "tailored_summary": tailored.get("tailored_summary", ""),
+            "email_history": [{
+                "direction": "sent",
+                "timestamp": now_iso,
+                "subject": subject,
+                "from_addr": GMAIL_ADDRESS,
+                "to_addr": recruiter_email,
+                "body": body,
+            }],
         },
     )
 
@@ -559,7 +857,7 @@ def main() -> None:
     bot_username = me["result"].get("username")
     requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook", timeout=15)
 
-    print(f"Job_Spy Bot (@{bot_username}) is listening on Telegram...")
+    print(f"Singapore Job Apply Bot (@{bot_username}) is listening on Telegram...")
     offset = 0
     while True:
         try:
@@ -583,8 +881,18 @@ def main() -> None:
                 msg = update.get("message") or {}
                 chat_id = msg.get("chat", {}).get("id")
                 text = msg.get("text", "")
-                if not chat_id or not text:
+                if not chat_id:
                     continue
+
+                if is_friends_chat(chat_id):
+                    if text or msg.get("document") or msg.get("caption"):
+                        handle_friends_message(chat_id, msg, BOT_TOKEN, send_tg_message, gemini_api_key=GEMINI_API_KEY)
+                    continue
+
+                if not text:
+                    continue
+
+                print(f"[MSG] chat_id={chat_id} text={text!r}")
 
                 if not ALLOWED_CHAT_ID:
                     send_tg_message(chat_id, f"Your Telegram Chat ID is: {chat_id}\nSet ALLOWED_TELEGRAM_CHAT_ID={chat_id} in .env to lock this bot to you.")

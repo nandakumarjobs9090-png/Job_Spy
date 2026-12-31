@@ -17,10 +17,9 @@ def build_resume_docx(
 ) -> Path:
     """Render a clean, ATS-friendly 1.5-2 page tailored Word (.docx) resume."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    name_slug = _slugify(profile.get("name", "Candidate"))
     company_slug = _slugify(tailored.get("company", "Company"))
     role_slug = _slugify(tailored.get("role_title", "Role"))
-    docx_path = output_dir / f"{name_slug}_{company_slug}_{role_slug}_{job_id}.docx"
+    docx_path = output_dir / f"Candidate_{company_slug}_{role_slug}_{job_id}.docx"
 
     doc = Document()
     for section in doc.sections:

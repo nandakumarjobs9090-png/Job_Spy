@@ -52,8 +52,51 @@ def get_applied_entry(job_id: str) -> Dict[str, Any] | None:
 def save_applied_entry(job_id: str, entry: Dict[str, Any]) -> None:
     db = _get_firestore()
     if db is not None:
-        db.collection("applied_jobs").document(job_id).set(entry)
+        db.collection("applied_jobs").document(job_id).set(entry, merge=True)
         return
     log = load_applied_log()
     log[job_id] = entry
     APPLIED_LOG_PATH.write_text(json.dumps(log, indent=2), encoding="utf-8")
+
+
+def save_scanned_jobs(jobs: list, scanned_at_iso: str) -> None:
+    """Persist discovered qualified jobs into Firestore scanned_jobs collection."""
+    db = _get_firestore()
+    if db is None or not jobs:
+        return
+    batch = db.batch()
+    for j in jobs:
+        doc_id = str(j.get("job_id") or j.get("key") or "")
+        if not doc_id:
+            continue
+        payload = {
+            "title": j.get("title", ""),
+            "company": j.get("company", ""),
+            "region": j.get("region", "Singapore"),
+            "source": j.get("source", ""),
+            "url": j.get("url", ""),
+            "emails": j.get("emails", []),
+            "skills": j.get("skills", []),
+            "salary": j.get("salary", ""),
+            "has_visa": bool(j.get("has_visa")),
+            "is_agency": bool(j.get("is_agency")),
+            "score": j.get("score", 0),
+            "scanned_at": scanned_at_iso,
+        }
+        batch.set(db.collection("scanned_jobs").document(doc_id), payload, merge=True)
+    batch.commit()
+
+
+def save_scan_status(total_found: int, email_only: bool, scanned_at_iso: str) -> None:
+    """Persist last Global Scan completion status so the web app can notify the user."""
+    db = _get_firestore()
+    if db is None:
+        return
+    db.collection("settings").document("last_scan").set(
+        {
+            "finished_at": scanned_at_iso,
+            "total_found": int(total_found),
+            "email_only": bool(email_only),
+        },
+        merge=True,
+    )

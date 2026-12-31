@@ -6,3 +6,5 @@ python-dotenv>=1.0.0
 flask>=3.0.0
 gunicorn>=21.2.0
 firebase-admin>=6.5.0
+pypdf>=4.0.0
+google-auth>=2.29.0

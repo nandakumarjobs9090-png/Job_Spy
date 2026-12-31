@@ -33,10 +33,9 @@ def build_resume_pdf(
 ) -> Path:
     """Render a clean, ATS-friendly 1.5-2 page tailored PDF resume with zero clipping."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    name_slug = _slugify(profile.get("name", "Candidate"))
     company_slug = _slugify(tailored.get("company", "Company"))
     role_slug = _slugify(tailored.get("role_title", "Role"))
-    pdf_path = output_dir / f"{name_slug}_{company_slug}_{role_slug}_{job_id}.pdf"
+    pdf_path = output_dir / f"Candidate_{company_slug}_{role_slug}_{job_id}.pdf"
 
     pdf = FPDF(format="A4")
     pdf.set_auto_page_break(auto=True, margin=14)
@@ -147,4 +146,19 @@ def build_resume_pdf(
         pdf.cell(0, 4.6, _safe_ascii("Certifications: " + " | ".join(profile["certifications"])), new_x="LMARGIN", new_y="NEXT")
 
     pdf.output(str(pdf_path))
+    _verify_pdf_ats(pdf_path)
     return pdf_path
+
+
+def _verify_pdf_ats(pdf_path: Path) -> None:
+    """Verify generated PDF is ATS-parseable and within 1-2 pages."""
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(str(pdf_path))
+        pages = len(reader.pages)
+        text = "\n".join((p.extract_text() or "") for p in reader.pages)
+        print(f"[ATS] {pdf_path.name}: pages={pages}, chars={len(text)}", flush=True)
+        if pages > 2:
+            print(f"[WARN] {pdf_path.name} exceeded 2 pages ({pages} pages).", flush=True)
+    except Exception as exc:
+        print(f"[WARN] ATS PDF check skipped: {exc}", flush=True)

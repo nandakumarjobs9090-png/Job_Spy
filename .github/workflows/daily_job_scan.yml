@@ -2,6 +2,11 @@ name: Global 4-Region Job Scan
 
 on:
   workflow_dispatch:
+    inputs:
+      email_only:
+        required: false
+        default: "false"
+        type: string
 
 permissions:
   contents: write
@@ -25,6 +30,13 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ALLOWED_TELEGRAM_CHAT_ID: ${{ secrets.ALLOWED_TELEGRAM_CHAT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
+          EMAIL_ONLY: ${{ inputs.email_only || 'false' }}
         run: python daily_scan.py
 
       - name: Persist seen jobs log

@@ -125,8 +125,21 @@ def parse_job_input(raw_text: str) -> JobListing:
         soup = fetch_url_html(url)
         return _soup_to_listing(sg_id, url, soup, user_emails)
 
-    # 2. Any other public job URL
+    # 2. If message already has substantial JD text (>= 220 non-URL chars), use it directly without hitting blocked URLs
     other_url = extract_url(cleaned)
+    non_url_text = URL_RE.sub("", cleaned).strip()
+    if len(non_url_text) >= 220:
+        short_hash = hashlib.sha1(non_url_text.encode("utf-8")).hexdigest()[:8]
+        first_line = next((ln.strip() for ln in non_url_text.splitlines() if ln.strip()), "Pasted Job")[:90]
+        return JobListing(
+            job_id=f"jd-{short_hash}",
+            url=other_url or "Pasted JD",
+            title=first_line,
+            description=non_url_text[:12000],
+            emails=_clean_emails(user_emails),
+        )
+
+    # 3. Any other public job URL
     if other_url:
         short_hash = hashlib.sha1(other_url.encode("utf-8")).hexdigest()[:8]
         try:
@@ -138,6 +151,15 @@ def parse_job_input(raw_text: str) -> JobListing:
                     wwr_job = _fetch_wwr_from_rss(other_url, user_emails)
                     if wwr_job:
                         return wwr_job
+                if len(non_url_text) >= 120:
+                    first_line = next((ln.strip() for ln in non_url_text.splitlines() if ln.strip()), "Forwarded Job")[:90]
+                    return JobListing(
+                        job_id=f"jd-{short_hash}",
+                        url=other_url,
+                        title=first_line,
+                        description=non_url_text[:12000],
+                        emails=_clean_emails(user_emails),
+                    )
                 raise ValueError(
                     f"Site blocked automated page read (HTTP {exc.response.status_code}). "
                     "Copy-paste the Job Description text + recruiter email directly here instead!"
